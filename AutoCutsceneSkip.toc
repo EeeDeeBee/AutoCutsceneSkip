@@ -4,10 +4,10 @@
 ## Version: 1.0
 ## SavedVariables: ACSSettings, ACSHistory
 
-lib\FNV-1a.lua
 Util.lua
 Db.lua
 Settings.lua
+Quest.lua
 Context.lua
 Commands.lua
 AutoCutsceneSkip.lua

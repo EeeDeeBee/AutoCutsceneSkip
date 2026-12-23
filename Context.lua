@@ -1,112 +1,130 @@
 local ADDON_NAME, acs = ...
+local Prune, Add, AddQuest, LogQuest, Location
 
 acs.context = {}
--- Index of provided information, set up in the functions further down
--- acs.context.lastBossKilled           Encounter ID of last boss kill
--- acs.context.lastBossKilledTime       Time of last boss kill as a time()
--- acs.context.lastQuestAccepted        Quest ID of the last accepted quest
--- acs.context.lastQuestAcceptedTime    Time of the last quest accept as a time()
--- acs.context.lastQuestCompleted       Quest ID of the last completed quest
--- acs.context.lastQuestCompletedTime   Time of the last quest completion as a time()
--- acs.context.lastQuestProgressed      Quest ID of the last progressed quest
--- acs.context.lastQuestProgressedTime  Time of the last quest progression as a time()
--- acs.context.lastZoneChangeTime       Time of the last zone change as a time(). Note that zone change != area change
--- acs.context.questLog                 Table of current quests (including hidden), each in the format of C_QuestLog.GetInfo(id)
---                                      Also contains questLog.lastUpdate as the time of last update, as a time(). Loops with ipairs will skip this entry
--- acs.context.currentMap               Player's current map id
--- acs.context.currentMapQuests         Table containing quests on the current map. Updated when currentMap is updated, but may lag a few milliseconds behind a zone change
 
--- Set up all tables needed to track potentially relevent contextual information about the player's state
-function acs.context.Init()
-    acs.context.UpdateQuestLogQuests()
-    acs.context.UpdateCurrentMap()
+local active = {}   -- Recent events that may have caused a cinematic
+local quests = {}   -- Quest details, kept after the quest leaves the log
+
+local STRENGTHS = { -- Base strengths of each category
+    instanceBoss    = { strength = 100, window = 5 },
+    questComplete   = { strength = 42,  window = 5 },
+    questAccept     = { strength = 41,  window = 5 },
+    questProgress   = { strength = 40,  window = 5 },
+    worldBoss       = { strength = 20,  window = 5 },
+    newMap          = { strength = 12,  window = 3 },
+    newZone         = { strength = 11,  window = 3 },
+    newIndoorZone   = { strength = 10,  window = 3 },
+}
+
+-- Removes any expired events and any event matching exact kind and id
+function Prune(now, kind, id)
+    for i = #active, 1, -1 do
+        local e = active[i]
+        if now > e.expiry or (e.kind == kind and e.id == id) then
+            table.remove(active, i)
+        end
+    end
 end
 
--- True if we killed a boss in the last 5 seconds, False otherwise
-function acs.context.KilledBossRecently()
-    return time() - (acs.context.lastBossKilledTime or 0) <= 5
+-- Add a new event. Remembers kind, id, time, expiry, and strength. window is the length of time an event stays a candidate.
+-- Strength is a vague measurement of likelihood to be cutscene relevant
+function Add(kind, id, bonus)
+    local now = GetTime()
+    Prune(now, kind, id)
+    active[#active + 1] = {
+        kind = kind,
+        id = id,
+        at = now,
+        expiry = now + STRENGTHS[kind].window,
+        strength = STRENGTHS[kind].strength + (bonus or 0),
+    }
 end
 
--- True if we started a quest in the last 5 seconds, False otherwise
-function acs.context.AcceptedQuestRecently()
-    return time() - (acs.context.lastQuestAcceptedTime or 0) <= 5
+-- Stores quest details to persist after turnin
+function LogQuest(id)
+    local evaluation = acs.quest.Evaluate(id)
+    if evaluation == acs.quest.Eval.Unknown then return end
+    quests[id] = evaluation
 end
 
--- True if we completed a quest in the last 5 seconds, False otherwise
-function acs.context.CompletedQuestRecently()
-    return time() - (acs.context.lastQuestCompletedTime or 0) <= 5
+function AddQuest(kind, id)
+    local quest = quests[id]
+    if not quest then
+        acs.Print("Unknown quest, ignoring: " .. id, 1)
+        return
+    end
+    if quest == acs.quest.Eval.Irrelevant then
+        acs.Print("Ignored irrelevant quest " .. kind .. ": " .. id, 1)
+        return
+    end
+    if quest == acs.quest.Eval.Special then
+        Add(kind, id, 20)
+    else
+        Add(kind, id)
+    end
 end
 
--- True if we progressed a quest in the last 5 seconds, False otherwise
-function acs.context.ProgressedQuestRecently()
-    return time() - (acs.context.lastQuestProgressedTime or 0) <= 5
+function Location()
+    local instanceId = select(8, GetInstanceInfo())
+    local mapId = C_Map.GetBestMapForUnit("player") or 0
+    return instanceId .. "|" .. mapId .. "|" .. GetZoneText()
 end
 
--- True if we changed zone in the last 5 seconds, False otherwise
-function acs.context.ChangedZoneRecently()
-    return time() - (acs.context.lastZoneChangeTime or 0) <= 5
-end
-
--- Register the supplied encounter id as the most recent boss killed
 function acs.context.KillBoss(id)
-    acs.context.lastBossKilled = id
-    acs.context.lastBossKilledTime = time()
+    if select(2, GetInstanceInfo()) == "none" then
+        Add("worldBoss", id)
+    else
+        Add("instanceBoss", id)
+    end
 end
 
--- Register the supplied quest id as the most recent quest accepted
 function acs.context.AcceptQuest(id)
-    acs.context.lastQuestAccepted = id
-    acs.context.lastQuestAcceptedTime = time()
-    acs.context.UpdateQuestLogQuests()
+    LogQuest(id)
+    AddQuest("questAccept", id)
 end
 
--- Register the supplied quest id as the most recent quest completed
-function acs.context.CompleteQuest(id)
-    acs.context.lastQuestCompleted = id
-    acs.context.lastQuestCompletedTime = time()
-    acs.context.UpdateQuestLogQuests()
-end
-
--- Register the supplied quest id as the most recent quest progressed
 function acs.context.ProgressQuest(id)
-    acs.context.lastQuestProgressed = id
-    acs.context.lastQuestProgressedTime = time()
+    LogQuest(id)
+    AddQuest("questProgress", id)
+end
+
+function acs.context.CompleteQuest(id)
+    AddQuest("questComplete", id)
+end
+
+function acs.context.ChangeZoneNewArea()
+    Add("newMap", 0)
 end
 
 function acs.context.ChangeZone()
-    acs.context.lastZoneChangeTime = time()
+    Add("newZone", 0)
 end
 
--- Update acs.context.currentMap with the current map ID. Also updates acs.context.currentMapQuests
-function acs.context.UpdateCurrentMap()
-    acs.context.currentMap = 0
-    acs.context.currentMapQuests = {}
-    local newMap = C_Map.GetBestMapForUnit("player")
-    if newMap then
-        acs.context.currentMap = newMap
-        acs.context.currentMapQuests = C_QuestLog.GetQuestsOnMap(newMap)
-    else
-        C_Timer.After(0.5, acs.context.UpdateCurrentMap)
-    end
+function acs.context.ChangeZoneIndoors()
+    Add("newIndoorZone", 0)
 end
 
--- Update acs.context.questLog with current non header quest log entries
-function acs.context.UpdateQuestLogQuests(tryLimit)
-    local numQuests = C_QuestLog.GetNumQuestLogEntries()
-    local triesLeft = tryLimit or 5
-    local out = {}
-
-    if triesLeft < 1 then acs.context.questLog = {["lastUpdate"] = time()} end
-    if numQuests > 0 then
-        for i=1, numQuests do
-            local info = C_QuestLog.GetInfo(i)
-            if info and not info.isHeader then
-                out[#out+1] = info
-            end
+function acs.context.ScanQuestLog()
+    for i = 1, C_QuestLog.GetNumQuestLogEntries() do
+        local id = C_QuestLog.GetQuestIDForLogIndex(i)
+        if id then
+            LogQuest(id)
         end
-        out.lastUpdate = time()
-        acs.context.questLog = out
-    else
-        C_Timer.After(0.5, function() acs.context.UpdateQuestLogQuests(triesLeft-1) end)
     end
+end
+
+-- Keys for every recent event, most likely first
+function acs.context.Candidates()
+    Prune(GetTime())
+    table.sort(active, function(a, b)
+        if a.strength ~= b.strength then return a.strength > b.strength end
+        return a.at > b.at
+    end)
+
+    local location, keys = Location(), {}
+    for i, e in ipairs(active) do
+        keys[i] = location .. "|" .. e.kind .. ":" .. e.id
+    end
+    return keys
 end

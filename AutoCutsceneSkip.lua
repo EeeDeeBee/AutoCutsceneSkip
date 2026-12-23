@@ -1,175 +1,109 @@
 local ADDON_NAME, acs = ...
 
-local UpdateContext
-
-local contextualEvents = {
-    ["BOSS_KILL"] = true,
-    ["ZONE_CHANGED_NEW_AREA"] = true,
-    ["ZONE_CHANGED_INDOORS"] = true,
-    ["ZONE_CHANGED"] = true,
-    ["QUEST_ACCEPTED"] = true,
-    ["QUEST_WATCH_UPDATE"] = true,
-    ["QUEST_TURNED_IN"] = true
-}
-local cinematicEvents = {
-    ["CINEMATIC_START"] = true,
-    ["PLAY_MOVIE"] = true
-}
-local instanceTypes = {
-    ["party"] = true,
-    ["raid"] = true,
-    ["scenario"] = true
-}
-local postInit = false
+-- While true, cinematics are recorded and reported but never cancelled
+local DRY_RUN = true
 
 local frame = CreateFrame("Frame")
+local postInit = false
+local handlers = {}
 
-frame:RegisterEvent("ADDON_LOADED")
+-- Skip if ANY candidate is already known; otherwise store the strongest
+local function ShouldSkip(keys)
+    local seen = acs.db.history.watchedCinematics
+    if not keys[1] then return false end
 
-for k in pairs(contextualEvents) do
-    frame:RegisterEvent(k)
+    for i, key in ipairs(keys) do
+        if seen[key] then
+            acs.Print("Matched candidate " .. i, 1)
+            return true
+        end
+    end
+
+    seen[keys[1]] = true
+    return false
 end
-for k in pairs(cinematicEvents) do
-    frame:RegisterEvent(k)
+
+function handlers.BOSS_KILL(encounterId)
+    acs.context.KillBoss(encounterId)
+end
+
+function handlers.QUEST_ACCEPTED(questId)
+    acs.context.AcceptQuest(questId)
+end
+
+function handlers.QUEST_TURNED_IN(questId)
+    acs.context.CompleteQuest(questId)
+end
+
+function handlers.QUEST_WATCH_UPDATE(questId)
+    acs.context.ProgressQuest(questId)
+end
+
+function handlers.ZONE_CHANGED()
+    acs.context.ChangeZone()
+end
+
+function handlers.ZONE_CHANGED_INDOORS()
+    acs.context.ChangeZoneIndoors()
+end
+
+function handlers.ZONE_CHANGED_NEW_AREA()
+    acs.context.ChangeZoneNewArea()
+end
+
+-- Read in quests from log after login or reload
+function handlers.QUEST_LOG_UPDATE()
+    acs.context.ScanQuestLog()
+    frame:UnregisterEvent("QUEST_LOG_UPDATE")
+end
+
+function handlers.PLAY_MOVIE(movieId)
+    if not (MovieFrame and MovieFrame:IsShown()) then return end
+
+    local watched = acs.db.history.watchedMovies
+    if not watched[movieId] then
+        acs.Print("First time watching. Will be skipped from now on", 1)
+        watched[movieId] = true
+    elseif acs.db.settings.enabled then
+        acs.Print("Previously watched, skipping", 1)
+        MovieFrame:StopMovie()
+    end
+end
+
+function handlers.CINEMATIC_START(canBeCancelled)
+    if not canBeCancelled then return end
+
+    local keys = acs.context.Candidates()
+    for i, key in ipairs(keys) do
+        acs.Print("Candidate " .. i .. ": " .. (key:gsub("|", "/")), 1)
+    end
+
+    if not (ShouldSkip(keys) and acs.db.settings.enabled) then return end
+
+    if DRY_RUN then
+        acs.Print("Would skip this cinematic", 1)
+    else
+        acs.Print("Previously watched, skipping", 1)
+        C_Timer.After(0, CinematicFrame_CancelCinematic)
+    end
 end
 
 frame:SetScript("OnEvent", function(_, event, ...)
-    -- First load
     if event == "ADDON_LOADED" then
-        local name = ...
-        if name == ADDON_NAME then
+        if ... == ADDON_NAME then
             acs.db.Init()
             acs.settings.Init()
-            acs.context.Init()
             postInit = true
         end
+        return
     end
     if not postInit then return end
-
+ 
     acs.Print(event .. " fired", 2)
-
-    -- Context handling
-    if contextualEvents[event] then
-        UpdateContext(event, ...)
-    end
-
-    -- Prerendered movies
-    if event == "PLAY_MOVIE" then
-        local movieId = ...
-
-        acs.Print("Movie ID: " .. movieId, 1)
-        if MovieFrame and MovieFrame:IsShown() then
-            if acs.db.history.watchedMovies[movieId] and acs.db.settings.enabled then
-                acs.Print(" Previously watched, skipping", 1)
-                MovieFrame:StopMovie()
-            else
-                if not acs.db.history.watchedMovies[movieId] then -- Only necessary for nicer debug acs.Printing
-                    acs.Print(" First time watching. Will be skipped from now on", 1)
-                end
-                acs.db.history.watchedMovies[movieId] = true
-            end
-        end
-
-    -- In engine cutscenes
-    elseif event == "CINEMATIC_START" then
-        local _, instanceType = IsInInstance()
-        local canBeCancelled = ...
-        local checkHash, skipNextChecks = nil, false
-
-        if canBeCancelled == false then return end
-
-        -- (Doesn't seem to exist for any cutscenes even ones added after this function? Blizzard why)
-        -- local hasSummary = (GetCurrentCinematicSummary() ~= nil)
-
-        -- Instanced
-        if instanceTypes[instanceType] then
-            -- In order of priority, check:
-            --  Did a boss die in the last 5 seconds?
-            --  Did we start a quest in the last 5 seconds?
-            --  Did we complete a quest associated with this instance in the last 5 seconds?
-            --  Did we progress a quest associated with this instance in the last 5 seconds?
-            --  Did our zone change in the last 5 seconds?
-            --
-
-            if acs.context.KilledBossRecently() and skipNextChecks == false and acs.context.currentMapQuests then
-                checkHash = acs.Fnv1a("boss" .. acs.context.lastBossKilled)
-                skipNextChecks = acs.db.history.watchedCinematics[checkHash] or false
-            end
-
-            if acs.context.AcceptedQuestRecently() and skipNextChecks == false then
-                checkHash = acs.Fnv1a("acceptquest" .. acs.context.lastQuestAccepted)
-                skipNextChecks = acs.db.history.watchedCinematics[checkHash] or false
-            end
-
-            if acs.context.CompletedQuestRecently() and skipNextChecks == false then
-                checkHash = acs.Fnv1a("completequest" .. acs.context.lastQuestCompleted)
-                skipNextChecks = acs.db.history.watchedCinematics[checkHash] or false
-            end
-
-            if acs.context.ProgressedQuestRecently() and skipNextChecks == false then
-                checkHash = acs.Fnv1a("progressquest" .. acs.context.lastQuestProgressed)
-                skipNextChecks = acs.db.history.watchedCinematics[checkHash] or false
-            end
-
-            if acs.context.ChangedZoneRecently() and skipNextChecks == false then
-                checkHash = acs.Fnv1a("zonechange" .. GetSubZoneText())
-                skipNextChecks = acs.db.history.watchedCinematics[checkHash] or false
-            end
-        end
-
-        -- Open world
-
-    end
+    if handlers[event] then handlers[event](...) end
 end)
 
--- These events all indicate that some change in acs.context may be needed
-function UpdateContext(event, ...)
-
-    if event == "QUEST_ACCEPTED" then
-        local questId = ...
-        local questIsTask = C_QuestLog.IsQuestTask(questId)
-        local questLogIndex = C_QuestLog.GetLogIndexForQuestID(questId)
-
-        -- Ignore quests we don't care about
-        if questIsTask then return end
-        if not questLogIndex then return end
-
-        acs.context.AcceptQuest(questId)
-    end
-
-    if event == "QUEST_TURNED_IN" then
-        local questId = ...
-        local questIsTask = C_QuestLog.IsQuestTask(questId)
-
-        -- Ignore quests we don't care about
-        if questIsTask then return end
-
-        acs.context.CompleteQuest(questId)
-    end
-
-    if event == "QUEST_WATCH_UPDATE" then
-        local questId = ...
-        local questIsTask = C_QuestLog.IsQuestTask(questId)
-        local questLogIndex = C_QuestLog.GetLogIndexForQuestID(questId)
-        
-        -- Ignore quests we don't care about
-        if questIsTask then return end
-        if not questLogIndex then return end
-
-        acs.context.ProgressQuest(questId)
-    end
-
-    if event == "ZONE_CHANGED_NEW_AREA" then
-        acs.context.UpdateCurrentMap()
-    end
-    
-    if event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED" then
-        acs.context.ChangeZone()
-    end
-
-    if event == "BOSS_KILL" then
-        local encounterId = ...
-        acs.context.KillBoss(encounterId)
-    end
+frame:RegisterEvent("ADDON_LOADED")
+for event in pairs(handlers) do
+    frame:RegisterEvent(event)
 end
-

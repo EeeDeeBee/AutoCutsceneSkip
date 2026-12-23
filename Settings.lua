@@ -11,6 +11,7 @@ end
 
 function acs.settings.Init()
     local category = Settings.RegisterVerticalLayoutCategory(ADDON_NAME)
+    acs.settings.CategoryId = category:GetID()
 
     local enabled = Settings.RegisterAddOnSetting(category, "ACS_Enabled", "enabled",
         ACSSettings, "boolean", "Enable cutscene skipping", true)

@@ -15,7 +15,7 @@ function acs.HandleSlash(msg)
         -- Adjust to whatever you want to test
         
     else
-        acs.Print("Usage: /acs enable | disable | status")
+        C_SettingsUtil.OpenSettingsPanel(acs.settings.CategoryId)
     end
 end
 
