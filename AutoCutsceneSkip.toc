@@ -1,0 +1,13 @@
+## Interface: 120107
+## Title: Auto Cutscene Skip
+## Notes: Automatically skips cutscenes and movies after first view. Toggle with /acs enable|disable|status
+## Version: 1.0
+## SavedVariables: ACSSettings, ACSHistory
+
+lib\FNV-1a.lua
+Util.lua
+Db.lua
+Settings.lua
+Context.lua
+Commands.lua
+AutoCutsceneSkip.lua

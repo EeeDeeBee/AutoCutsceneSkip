@@ -1,0 +1,12 @@
+# WoW Packager & Release Artifacts
+.release/
+*.zip
+
+# Lua & Build Artifacts
+luac.out
+
+# Editor & OS Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
